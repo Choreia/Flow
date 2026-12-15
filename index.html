@@ -403,7 +403,7 @@ textarea.form-input{resize:vertical;min-height:80px}
       <button class="tab" id="tab-deals" onclick="switchTab('deals')">案件</button>
       <button class="tab" id="tab-activities" onclick="switchTab('activities')">活動</button>
       <button class="tab" id="tab-actvol" onclick="switchTab('actvol')">活動量</button>
-      <button class="tab" id="tab-report" onclick="switchTab('report')">MMレポート</button>
+      <button class="tab" id="tab-report" onclick="switchTab('report')">売上レポート</button>
       <button class="tab" id="tab-cards" onclick="switchTab('cards')">名刺</button>
       <button class="tab" id="tab-hr" onclick="switchTab('hr')" style="display:none">人事</button>
     </div>
@@ -672,12 +672,22 @@ var WON_STATUS_KEYS=['ordered','delivered','invoiced','paid']; // 受注以降�
 function statusKeysForProduct(product){return product==='Mobile Mover'?MM_STATUS_KEYS:DEFAULT_STATUS_KEYS;}
 
 // 商材タグ（MM案件の抽出に使用）
-var PRODUCT_OPTIONS=['','Mobile Mover','とまっくす','I-SCH','インド進出サポート','人財派遣','受託開発','その他'];
+var PRODUCT_OPTIONS=['','Mobile Mover','農業コンサル','農業資材','とまっくす','I-SCH','インド進出サポート','人財派遣','受託開発','その他'];
 function isMMDeal(d){
   if(d&&d.product)return d.product==='Mobile Mover';
   var n=((d&&d.name)||'').toLowerCase();
   return n.indexOf('mobile mover')!==-1||n.indexOf('ｍｏｂｉｌｅ')!==-1||/(^|[^a-z])mm([^a-z]|$)/.test(n)||n.indexOf('ＭＭ')!==-1;
 }
+// 売上レポートで集計する商材（営業部 2026-12-15：MMに農業コンサル・農業資材を追加）。増やすときはここに足す。
+// units=true の商材だけ「台数」の列（目標台数・見込台数・受注台数）を出す。
+var REPORT_PRODUCTS=[
+  {key:'Mobile Mover',label:'Mobile Mover',units:true},
+  {key:'農業コンサル',label:'農業コンサル',units:false},
+  {key:'農業資材',label:'農業資材（EFポリマー）',units:false}
+];
+function reportProductInfo(key){return REPORT_PRODUCTS.find(function(x){return x.key===key;})||null;}
+// 案件の商材（未設定でも案件名からMMと分かるものは Mobile Mover として扱う）
+function dealProduct(d){return (d&&d.product)||(isMMDeal(d)?'Mobile Mover':'');}
 // 担当名の名寄せ（英名/表記ゆれ → 浦・山﨑 等）
 var ASSIGNEE_ALIASES={'kensuke yamazaki':'山﨑','k.yamazaki':'山﨑','山崎':'山﨑','山﨑':'山﨑','yamazaki':'山﨑','ura shingo':'浦','shingo ura':'浦','浦':'浦','ura':'浦','yuriko kato':'加藤','y.kato':'加藤','加藤':'加藤','kato':'加藤','kei omune':'大棟','omune kei':'大棟','k.omune':'大棟','omune':'大棟','大棟':'大棟','大棟圭':'大棟','大棟 圭':'大棟','大棟　圭':'大棟','jayant kumar':'Jayant Kumar','hirokazu ishii':'石井','hiro ishii':'石井','石井':'石井','ishii':'石井','yasuhiko umebayashi':'梅林','umebayashi yasuhiko':'梅林','y.umebayashi':'梅林','umebayashi':'梅林','梅林':'梅林','梅林泰彦':'梅林','梅林 泰彦':'梅林','yutaka tagami':'田上','tagami yutaka':'田上','y.tagami':'田上','tagami':'田上','田上':'田上','田上豊':'田上','田上 豊':'田上','moe aizawa':'相澤','aizawa moe':'相澤','m.aizawa':'相澤','aizawa':'相澤','相澤':'相澤','相沢':'相澤'};
 // 訪問先名などが担当者欄に誤入力された分の読み替え（シート側を直せば不要）
@@ -2534,14 +2544,16 @@ async function loadPhaseHistory(){
 
 // ==================== MM月次レポート: 目標・メモ シート ====================
 var MM_GOAL_SHEET='MM月次目標';
-var MM_GOAL_FIELDS=['id','month','assignee','targetUnits','targetSales','updatedAt','forecastUnits'];
-var MM_GOAL_HEADER=['ID','月','担当','目標台数','目標売上(万円)','更新日','見込台数'];
+var MM_GOAL_FIELDS=['id','month','assignee','targetUnits','targetSales','updatedAt','forecastUnits','product'];
+var MM_GOAL_HEADER=['ID','月','担当','目標台数','目標売上(万円)','更新日','見込台数','商材'];
 var MM_MEMO_SHEET='MM月次メモ';
-var MM_MEMO_FIELDS=['id','month','pickup','review','issues','updatedAt'];
-var MM_MEMO_HEADER=['ID','月','ピックアップ','振り返り','懸案事項','更新日'];
+var MM_MEMO_FIELDS=['id','month','pickup','review','issues','updatedAt','product'];
+var MM_MEMO_HEADER=['ID','月','ピックアップ','振り返り','懸案事項','更新日','商材'];
 var MM_PMEMO_SHEET='MM担当メモ';
-var MM_PMEMO_FIELDS=['id','month','assignee','plan','review','updatedAt'];
-var MM_PMEMO_HEADER=['ID','月','担当','活動計画','振り返り','更新日'];
+var MM_PMEMO_FIELDS=['id','month','assignee','plan','review','updatedAt','product'];
+var MM_PMEMO_HEADER=['ID','月','担当','活動計画','振り返り','更新日','商材'];
+// 目標・メモの商材（右端の「商材」列。空欄＝この列を足す前のデータ＝Mobile Mover。全体のメモは「全体」）
+function rowProduct(x){return (x&&x.product)||'Mobile Mover';}
 var mmGoals=[],mmMemos=[],mmPersonMemos=[],_mmSheetsEnsured=false;
 
 async function ensureSheetWithHeader(sheetName,header){
@@ -2553,17 +2565,25 @@ async function ensureSheetWithHeader(sheetName,header){
     await apiFetch('https://sheets.googleapis.com/v4/spreadsheets/'+id+'/values/'+encodeURIComponent(sheetName+'!A1')+'?valueInputOption=RAW',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({values:[header]})});
   }
 }
+async function ensureHeaderRow(sheetName,header){
+  var id=getSheetId();if(!id)return;
+  await apiFetch('https://sheets.googleapis.com/v4/spreadsheets/'+id+'/values/'+encodeURIComponent(sheetName+'!A1')+'?valueInputOption=RAW',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({values:[header]})});
+}
 async function ensureMMSheets(){
   if(_mmSheetsEnsured)return;
   await ensureSheetWithHeader(MM_GOAL_SHEET,MM_GOAL_HEADER);
   await ensureSheetWithHeader(MM_MEMO_SHEET,MM_MEMO_HEADER);
   await ensureSheetWithHeader(MM_PMEMO_SHEET,MM_PMEMO_HEADER);
+  // 既存の表には「商材」列の見出しが無いので、見出し行を書き直す（データ行はそのまま）
+  await ensureHeaderRow(MM_GOAL_SHEET,MM_GOAL_HEADER);
+  await ensureHeaderRow(MM_MEMO_SHEET,MM_MEMO_HEADER);
+  await ensureHeaderRow(MM_PMEMO_SHEET,MM_PMEMO_HEADER);
   _mmSheetsEnsured=true;
 }
 async function loadMMReportData(){
   var id=getSheetId();if(!id){mmGoals=[];mmMemos=[];mmPersonMemos=[];return;}
   try{
-    var data=await apiFetch('https://sheets.googleapis.com/v4/spreadsheets/'+id+'/values:batchGet?ranges='+encodeURIComponent(MM_GOAL_SHEET+'!A2:G2000')+'&ranges='+encodeURIComponent(MM_MEMO_SHEET+'!A2:F2000')+'&ranges='+encodeURIComponent(MM_PMEMO_SHEET+'!A2:F2000'));
+    var data=await apiFetch('https://sheets.googleapis.com/v4/spreadsheets/'+id+'/values:batchGet?ranges='+encodeURIComponent(MM_GOAL_SHEET+'!A2:H2000')+'&ranges='+encodeURIComponent(MM_MEMO_SHEET+'!A2:G2000')+'&ranges='+encodeURIComponent(MM_PMEMO_SHEET+'!A2:G2000'));
     var r=data.valueRanges||[];
     mmGoals=parseRows(r[0]&&r[0].values||[],MM_GOAL_FIELDS).filter(function(x){return x.id;});
     mmMemos=parseRows(r[1]&&r[1].values||[],MM_MEMO_FIELDS).filter(function(x){return x.id;});
@@ -2571,33 +2591,36 @@ async function loadMMReportData(){
     _mmSheetsEnsured=true;
   }catch(e){mmGoals=[];mmMemos=[];mmPersonMemos=[];}
 }
-async function saveMMGoal(month,assignee,targetUnits,targetSales,forecastUnits){
+async function saveMMGoal(month,assignee,targetUnits,targetSales,forecastUnits,product){
   await ensureMMSheets();
-  var idx=mmGoals.findIndex(function(g){return g.month===month&&g.assignee===assignee;});
-  var obj={id:(idx>=0?mmGoals[idx].id:generateId()),month:month,assignee:assignee,targetUnits:targetUnits,targetSales:targetSales,updatedAt:todayStr(),forecastUnits:forecastUnits};
+  product=product||'Mobile Mover';
+  var idx=mmGoals.findIndex(function(g){return g.month===month&&g.assignee===assignee&&rowProduct(g)===product;});
+  var obj={id:(idx>=0?mmGoals[idx].id:generateId()),month:month,assignee:assignee,targetUnits:targetUnits,targetSales:targetSales,updatedAt:todayStr(),forecastUnits:forecastUnits,product:product};
   if(idx>=0){mmGoals[idx]=obj;await updateRow(MM_GOAL_SHEET,idx,obj,MM_GOAL_FIELDS);}
   else{mmGoals.push(obj);await appendRow(MM_GOAL_SHEET,obj,MM_GOAL_FIELDS);}
 }
-async function saveMMMemo(month,patch){
+async function saveMMMemo(month,patch,product){
   await ensureMMSheets();
-  var idx=mmMemos.findIndex(function(m){return m.month===month;});
+  product=product||'Mobile Mover';
+  var idx=mmMemos.findIndex(function(m){return m.month===month&&rowProduct(m)===product;});
   var prev=idx>=0?mmMemos[idx]:{};
   var obj={id:(idx>=0?prev.id:generateId()),month:month,
     pickup:patch.pickup!==undefined?patch.pickup:(prev.pickup||''),
     review:patch.review!==undefined?patch.review:(prev.review||''),
     issues:patch.issues!==undefined?patch.issues:(prev.issues||''),
-    updatedAt:todayStr()};
+    updatedAt:todayStr(),product:product};
   if(idx>=0){mmMemos[idx]=obj;await updateRow(MM_MEMO_SHEET,idx,obj,MM_MEMO_FIELDS);}
   else{mmMemos.push(obj);await appendRow(MM_MEMO_SHEET,obj,MM_MEMO_FIELDS);}
 }
-async function saveMMPersonMemo(month,assignee,patch){
+async function saveMMPersonMemo(month,assignee,patch,product){
   await ensureMMSheets();
-  var idx=mmPersonMemos.findIndex(function(x){return x.month===month&&x.assignee===assignee;});
+  product=product||'Mobile Mover';
+  var idx=mmPersonMemos.findIndex(function(x){return x.month===month&&x.assignee===assignee&&rowProduct(x)===product;});
   var prev=idx>=0?mmPersonMemos[idx]:{};
   var obj={id:(idx>=0?prev.id:generateId()),month:month,assignee:assignee,
     plan:patch.plan!==undefined?patch.plan:(prev.plan||''),
     review:patch.review!==undefined?patch.review:(prev.review||''),
-    updatedAt:todayStr()};
+    updatedAt:todayStr(),product:product};
   if(idx>=0){mmPersonMemos[idx]=obj;await updateRow(MM_PMEMO_SHEET,idx,obj,MM_PMEMO_FIELDS);}
   else{mmPersonMemos.push(obj);await appendRow(MM_PMEMO_SHEET,obj,MM_PMEMO_FIELDS);}
 }
@@ -2840,7 +2863,7 @@ function showDealForm(editId,preCustomerId){
   var h='<form onsubmit="saveDeal(event,\''+(editId||'')+'\');return false">';
   h+='<div class="form-group"><label>顧客 *</label><select class="form-input" id="f-custId" required>'+custOptions+'</select></div>';
   h+='<div class="form-group"><label>案件名 *</label><input class="form-input" id="f-dealname" required value="'+escapeAttr(d?d.name:'')+'"></div>';
-  h+='<div class="form-group"><label>商材 <span style="font-weight:400;color:#8aa89a;font-size:.85em">（MM案件は「Mobile Mover」を選択）</span></label><select class="form-input" id="f-product" onchange="rebuildDealStatusOptions()">'+prodOptions+'</select></div>';
+  h+='<div class="form-group"><label>商材 <span style="font-weight:400;color:#8aa89a;font-size:.85em">（MM案件は「Mobile Mover」、EFポリマー等は「農業資材」を選択。売上レポートに集計されます）</span></label><select class="form-input" id="f-product" onchange="rebuildDealStatusOptions()">'+prodOptions+'</select></div>';
   h+='<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">';
   h+='<div class="form-group"><label>ステータス</label><select class="form-input" id="f-status">'+statusOptions+'</select></div>';
   h+='<div class="form-group"><label>金額</label><div style="display:flex;gap:6px"><input class="form-input" id="f-amount" type="number" value="'+(d?d.amount||'':'')+'" style="flex:1"><select class="form-input" id="f-amountUnit" style="width:auto;min-width:60px">';
@@ -3494,9 +3517,10 @@ async function deleteActivity(id){
   catch(e){showToast('削除に失敗しました');}
 }
 
-// ==================== MM月次レポート ====================
+// ==================== 売上レポート（旧MMレポート：全体＋商材別） ====================
 var reportMonth='';
 var reportPersons=[];
+var reportProduct='';   // ''=全体、それ以外は REPORT_PRODUCTS の key
 function ym(s){return (s||'').toString().slice(0,7);}
 function monthLabel(m){var p=(m||'').split('-');return p[0]+'年'+Number(p[1]||0)+'月';}
 function currentMonthStr(){var d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0');}
@@ -3510,6 +3534,9 @@ async function renderReport(){
   drawReport();
 }
 function setReportMonth(m){reportMonth=m;drawReport();}
+function setReportProduct(p){reportProduct=p;drawReport();}
+// メモの保存先（全体のメモは商材「全体」として保存）
+function reportMemoKey(){return reportProduct||'全体';}
 
 // 受注以降へ到達した月（フェーズ履歴優先、無ければ更新日）
 function dealWonMonth(d){
@@ -3518,131 +3545,230 @@ function dealWonMonth(d){
   if(WON_STATUS_KEYS.indexOf(d.status)!==-1)return ym(d.updatedAt);
   return '';
 }
+// 案件の集まりの実績（売上＝案件の金額、原価＝明細の 数量×原価）
+function salesTotals(list){
+  var t={n:list.length,units:0,sales:0,cost:0,unk:0};
+  list.forEach(function(d){t.units+=(dealUnits(d)||1);t.sales+=Number(d.amount)||0;var dc=dealCost(d);t.cost+=dc.cost;if(!dc.known)t.unk++;});
+  t.gross=t.sales-t.cost;return t;
+}
+function man(yen){return Math.round((yen||0)/10000);}   // 円 → 万円
 
 function drawReport(){
   var el=document.getElementById('report-content');if(!el)return;
-  var m=reportMonth;
+  var m=reportMonth,P=reportProduct,info=P?reportProductInfo(P):null;
+  if(P&&!info){reportProduct=P='';}
+  var reportKeys=REPORT_PRODUCTS.map(function(x){return x.key;});
   var custById={};customers.forEach(function(c){custById[c.id]=c;});
   var actByDeal={};activities.forEach(function(a){(actByDeal[a.dealId]=actByDeal[a.dealId]||[]).push(a);});
   var dealById={};deals.forEach(function(d){dealById[d.id]=d;});
-  var mmDeals=deals.filter(isMMDeal);
+  function inScope(d){var pr=dealProduct(d);return P?pr===P:reportKeys.indexOf(pr)!==-1;}
+  var scopeDeals=deals.filter(inScope);
 
   function latestActIn(dealId,month){var acts=(actByDeal[dealId]||[]).filter(function(a){return ym(a.datetime)===month;});acts.sort(function(a,b){return String(b.datetime).localeCompare(String(a.datetime));});return acts[0]||null;}
   function latestAct(dealId){var acts=(actByDeal[dealId]||[]).slice();acts.sort(function(a,b){return String(b.datetime).localeCompare(String(a.datetime));});return acts[0]||null;}
   function repDate(d){var la=latestActIn(d.id,m);return (la&&la.datetime)||d.updatedAt||d.startDate||'';}
   function dealInMonth(d){return ym(d.updatedAt)===m||ym(d.startDate)===m||dealWonMonth(d)===m||!!latestActIn(d.id,m);}
   function rateCell(a,t){if(!t)return '<span class="rep-rate z">—</span>';var r=Math.round(a/t*100);return '<span class="rep-rate '+(r>=100?'k':(r>0?'m':'z'))+'">'+r+'%</span>';}
+  function wonIn(list,month){return list.filter(function(d){return WON_STATUS_KEYS.indexOf(d.status)!==-1&&dealWonMonth(d)===month;});}
+  function goalsOf(month,prod){return mmGoals.filter(function(g){return g.month===month&&(prod?rowProduct(g)===prod:reportKeys.indexOf(rowProduct(g))!==-1);});}
 
-  // 当月に受注以降へ到達したMM案件
-  var wonDeals=mmDeals.filter(function(d){return WON_STATUS_KEYS.indexOf(d.status)!==-1&&dealWonMonth(d)===m;});
+  // 当月に受注以降へ到達した案件
+  var wonDeals=wonIn(scopeDeals,m);
+  var monthGoals=goalsOf(m,P);
 
   // 担当一覧（営業チーム＋当月実績/目標がある人）
   var persons=SALES_TEAM.slice();
   wonDeals.forEach(function(d){rosterAdd(persons,d.assignee);});
-  mmGoals.filter(function(g){return g.month===m;}).forEach(function(g){rosterAdd(persons,g.assignee);});
+  monthGoals.forEach(function(g){rosterAdd(persons,g.assignee);});
   reportPersons=persons;
 
-  var rows=[],totTU=0,totFU=0,totAU=0,totTS=0,totAS=0,totC=0,totG=0,totUnk=0,totSy=0,totCy=0;
-  persons.forEach(function(p,i){
-    var g=mmGoals.find(function(x){return x.month===m&&x.assignee===p;})||{};
-    var tU=Number(g.targetUnits)||0,tS=Number(g.targetSales)||0,fU=Number(g.forecastUnits)||0;
-    var pWon=wonDeals.filter(function(d){return normalizeAssignee(d.assignee)===p;});
-    var aU=pWon.reduce(function(s,d){return s+(dealUnits(d)||1);},0);
-    var aSy=pWon.reduce(function(s,d){return s+(Number(d.amount)||0);},0);
-    var aS=Math.round(aSy/10000);
-    // 原価・粗利（明細の 数量×原価。原価未入力の案件は件数を添える）
-    var aCy=0,unk=0;pWon.forEach(function(d){var dc=dealCost(d);aCy+=dc.cost;if(!dc.known)unk++;});
-    var aC=Math.round(aCy/10000),aG=Math.round((aSy-aCy)/10000);
-    totTU+=tU;totFU+=fU;totAU+=aU;totTS+=tS;totAS+=aS;totC+=aC;totG+=aG;totUnk+=unk;totSy+=aSy;totCy+=aCy;
-    rows.push({p:p,i:i,tU:(g.targetUnits||''),fU:(g.forecastUnits||''),tS:(g.targetSales||''),aU:aU,aS:aS,aC:aC,aG:aG,gr:pct(aSy-aCy,aSy),unk:unk});
-  });
-
   var activeKeys=['lead','first','demo','proposal','negotiation','review'];
-  var pipeline=mmDeals.filter(function(d){return activeKeys.indexOf(d.status)!==-1;}).length;
-  var monthActs=activities.filter(function(a){return ym(a.datetime)===m&&dealById[a.dealId]&&isMMDeal(dealById[a.dealId]);}).length;
+  function pipelineOf(list){return list.filter(function(d){return activeKeys.indexOf(d.status)!==-1;}).length;}
+  var monthActs=activities.filter(function(a){return ym(a.datetime)===m&&dealById[a.dealId]&&inScope(dealById[a.dealId]);}).length;
   var months=monthsWindow(2,5);if(months.indexOf(m)===-1)months.unshift(m);
   var isFutureMonth=m>currentMonthStr();
-  var memo=mmMemos.find(function(x){return x.month===m;})||{};
+  var memoKey=reportMemoKey();
+  var memo=mmMemos.find(function(x){return x.month===m&&rowProduct(x)===memoKey;})||{};
 
   var h='';
-  // ヘッダー
-  h+='<div class="rep-head"><span class="ttl">📊 Mobile Mover 販売・活動レポート</span><span class="rep-tag">🏷 商材：Mobile Mover</span><div class="rep-chips">';
+  // ヘッダー（商材の切り替え＋月）
+  h+='<div class="rep-head"><span class="ttl">📊 '+(P?escapeHtml(info.label)+' 販売・活動レポート':'売上レポート（全体）')+'</span><div class="rep-chips">';
   months.forEach(function(mm){h+='<button class="rep-chip'+(mm===m?' active':'')+'" onclick="setReportMonth(\''+mm+'\')">'+mm.replace('-','/')+'</button>';});
   h+='</div></div>';
-  h+='<div class="rep-note" style="margin:-6px 0 12px">'+monthLabel(m)+(isFutureMonth?'（翌月以降の先行入力用：活動計画・目標・見込台数を入力できます。実績は確定後に自動反映）':'｜実績・達成率は受注済みのMM案件から自動集計しています。')+'</div>';
-
-  // 1. サマリー
-  h+='<div class="card"><h2>1. サマリー（目標 vs 実績）</h2>';
-  h+='<div class="rep-kpis">';
-  h+='<div class="rep-kpi"><div class="lab">受注台数</div><div class="big">'+totAU+'<small> / '+totTU+' 台</small></div><div class="bar"><i style="width:'+(totTU?Math.min(100,Math.round(totAU/totTU*100)):0)+'%"></i></div></div>';
-  h+='<div class="rep-kpi"><div class="lab">実績売上</div><div class="big">'+totAS.toLocaleString()+'<small> / '+totTS.toLocaleString()+' 万</small></div><div class="bar"><i style="width:'+(totTS?Math.min(100,Math.round(totAS/totTS*100)):0)+'%"></i></div></div>';
-  h+='<div class="rep-kpi"><div class="lab">粗利（利益額）</div><div class="big">'+totG.toLocaleString()+'<small> 万／利益率 '+pct(totSy-totCy,totSy)+'</small></div>'+(totUnk?'<div style="font-size:.72em;color:#b45309">原価未入力 '+totUnk+'件</div>':'')+'</div>';
-  h+='<div class="rep-kpi"><div class="lab">商談中（パイプライン）</div><div class="big">'+pipeline+'<small> 件</small></div></div>';
-  h+='<div class="rep-kpi"><div class="lab">今月の活動</div><div class="big">'+monthActs+'<small> 件</small></div></div>';
+  h+='<div class="rep-head" style="margin-top:-6px"><span class="rep-tag">🏷 商材</span>';
+  h+='<button class="rep-chip'+(P?'':' active')+'" onclick="setReportProduct(\'\')">全体</button>';
+  REPORT_PRODUCTS.forEach(function(x){h+='<button class="rep-chip'+(P===x.key?' active':'')+'" onclick="setReportProduct(\''+escapeAttr(x.key)+'\')">'+escapeHtml(x.label)+'</button>';});
   h+='</div>';
-  h+='<div style="overflow-x:auto"><table class="data-table"><thead><tr><th>担当</th><th class="rep-num">目標台数</th><th class="rep-num">見込台数</th><th class="rep-num">受注台数</th><th class="rep-num">達成率</th><th class="rep-num">目標売上(万)</th><th class="rep-num">実績売上(万)</th><th class="rep-num">達成率</th><th class="rep-num" style="background:#fff8e6">原価(万)</th><th class="rep-num" style="background:#fff8e6">利益額(万)</th><th class="rep-num" style="background:#fff8e6">利益率</th></tr></thead><tbody>';
-  rows.forEach(function(r){
-    h+='<tr><td>'+escapeHtml(r.p)+'</td>';
-    h+='<td class="rep-num"><input class="rep-goal" id="goal-u-'+r.i+'" type="number" min="0" value="'+escapeAttr(r.tU)+'" onchange="saveGoalRow('+r.i+')"></td>';
-    h+='<td class="rep-num"><input class="rep-goal" id="goal-f-'+r.i+'" type="number" min="0" value="'+escapeAttr(r.fU)+'" onchange="saveGoalRow('+r.i+')"></td>';
-    h+='<td class="rep-num">'+r.aU+'</td><td class="rep-num">'+rateCell(r.aU,Number(r.tU)||0)+'</td>';
-    h+='<td class="rep-num"><input class="rep-goal" id="goal-s-'+r.i+'" type="number" min="0" value="'+escapeAttr(r.tS)+'" onchange="saveGoalRow('+r.i+')"></td>';
-    h+='<td class="rep-num">'+r.aS.toLocaleString()+'</td><td class="rep-num">'+rateCell(r.aS,Number(r.tS)||0)+'</td>';
-    h+='<td class="rep-num" style="background:#fffdf3">'+r.aC.toLocaleString()+(r.unk?'<div style="font-size:.7em;color:#b45309">未入力'+r.unk+'件</div>':'')+'</td><td class="rep-num" style="background:#fffdf3">'+r.aG.toLocaleString()+'</td><td class="rep-num" style="background:#fffdf3">'+r.gr+'</td></tr>';
-  });
-  h+='<tr class="rep-tot"><td>チーム合計</td><td class="rep-num">'+totTU+'</td><td class="rep-num">'+totFU+'</td><td class="rep-num">'+totAU+'</td><td class="rep-num">'+rateCell(totAU,totTU)+'</td><td class="rep-num">'+totTS.toLocaleString()+'</td><td class="rep-num">'+totAS.toLocaleString()+'</td><td class="rep-num">'+rateCell(totAS,totTS)+'</td><td class="rep-num" style="background:#fff8e6">'+totC.toLocaleString()+'</td><td class="rep-num" style="background:#fff8e6">'+totG.toLocaleString()+'</td><td class="rep-num" style="background:#fff8e6">'+pct(totSy-totCy,totSy)+'</td></tr>';
-  h+='</tbody></table></div>';
-  h+='<div class="rep-note">※ 黄色セル（目標台数／見込台数／目標売上）は各担当が月初に入力（変更すると自動保存）。受注台数＝受注案件の明細(単位:台)合計（明細が無い受注案件は1台として計上）。実績売上・達成率・合計は自動集計。</div>　原価・利益額・利益率＝受注案件の明細（数量×原価）から自動集計。原価はMM構成ウィザードが価格表から入れるほか、明細行の「原価(社内)」に手入力できる（他商材も同じ）。原価未入力の案件は原価0として計算し件数を注記。</div>';
+  h+='<div class="rep-note" style="margin:-6px 0 12px">'+monthLabel(m)+(isFutureMonth?'（翌月以降の先行入力用：活動計画・目標を入力できます。実績は確定後に自動反映）':'｜実績・達成率は受注済みの案件（案件の「商材」で分類）から自動集計しています。')+'</div>';
 
-  // 2. 案件一覧
-  var listDeals=mmDeals.filter(dealInMonth);
+  if(!P){h+=drawReportAll();}else{h+=drawReportProduct();}
+
+  // 案件一覧（当月）
+  var listDeals=scopeDeals.filter(dealInMonth);
   listDeals.sort(function(a,b){return String(repDate(a)).localeCompare(String(repDate(b)));});
-  h+='<div class="card"><h2>2. 案件一覧・活動（当月）</h2><div style="overflow-x:auto"><table class="data-table"><thead><tr><th>日付</th><th>顧客名</th><th>所在地</th><th>担当</th><th class="rep-num">台数</th><th class="rep-num" style="background:#fff8e6">粗利(万)</th><th>フェーズ</th><th>次アクション</th><th>備考</th></tr></thead><tbody>';
-  if(!listDeals.length)h+='<tr><td colspan="9" style="text-align:center;color:#8aa89a;padding:18px">当月の対象案件はありません</td></tr>';
+  var showUnits=!P||info.units;
+  var ncol=9+(P?0:1)+(showUnits?1:0);
+  h+='<div class="card"><h2>'+(P?'2':'4')+'. 案件一覧・活動（当月）</h2><div style="overflow-x:auto"><table class="data-table"><thead><tr><th>日付</th>'+(P?'':'<th>商材</th>')+'<th>顧客名</th><th>所在地</th><th>担当</th>'+(showUnits?'<th class="rep-num">台数</th>':'')+'<th class="rep-num">金額(万)</th><th class="rep-num" style="background:#fff8e6">粗利(万)</th><th>フェーズ</th><th>次アクション</th><th>備考</th></tr></thead><tbody>';
+  if(!listDeals.length)h+='<tr><td colspan="'+ncol+'" style="text-align:center;color:#8aa89a;padding:18px">当月の対象案件はありません</td></tr>';
   listDeals.forEach(function(d){
     var c=custById[d.customerId]||{};var la=latestAct(d.id);var na=la?la.content:'';var u=dealUnits(d);
     h+='<tr onclick="showDealDetail(\''+escapeAttr(d.id)+'\')" style="cursor:pointer">';
-    h+='<td>'+escapeHtml(formatDate(repDate(d)))+'</td><td>'+escapeHtml(d.company)+'</td><td>'+escapeHtml(c.prefecture||'')+'</td><td>'+escapeHtml(normalizeAssignee(d.assignee))+'</td>';
-    h+='<td class="rep-num">'+(u||(WON_STATUS_KEYS.indexOf(d.status)!==-1?1:''))+'</td>';
+    h+='<td>'+escapeHtml(formatDate(repDate(d)))+'</td>'+(P?'':'<td>'+escapeHtml(dealProduct(d))+'</td>')+'<td>'+escapeHtml(d.company)+'</td><td>'+escapeHtml(c.prefecture||'')+'</td><td>'+escapeHtml(normalizeAssignee(d.assignee))+'</td>';
+    if(showUnits)h+='<td class="rep-num">'+(dealProduct(d)==='Mobile Mover'?(u||(WON_STATUS_KEYS.indexOf(d.status)!==-1?1:'')):'')+'</td>';
+    h+='<td class="rep-num">'+(Number(d.amount)?man(d.amount).toLocaleString():'')+'</td>';
     var dcx=dealCost(d),dsx=dealSales(d);
-    h+='<td class="rep-num" style="background:#fffdf3">'+(dcx.any?Math.round((dsx-dcx.cost)/10000).toLocaleString()+' <span style="color:#5a7a6a;font-size:.85em">'+pct(dsx-dcx.cost,dsx)+(dcx.known?'':'※')+'</span>':'<span style="color:#b8b8b8">—</span>')+'</td>';
+    h+='<td class="rep-num" style="background:#fffdf3">'+(dcx.any?man(dsx-dcx.cost).toLocaleString()+' <span style="color:#5a7a6a;font-size:.85em">'+pct(dsx-dcx.cost,dsx)+(dcx.known?'':'※')+'</span>':'<span style="color:#b8b8b8">—</span>')+'</td>';
     h+='<td><span class="status-badge '+d.status+'">'+getStatusLabel(d.status)+'</span></td>';
     h+='<td>'+escapeHtml(na.length>40?na.slice(0,40)+'…':na)+'</td><td>'+escapeHtml(d.memo||'')+'</td></tr>';
   });
   h+='</tbody></table></div></div>';
 
-  function personMemo(p){return mmPersonMemos.find(function(x){return x.month===m&&x.assignee===p;})||{};}
-  // 3. 活動計画（担当別）
-  h+='<div class="card"><h2>3. 活動計画（担当別）</h2>';
-  persons.forEach(function(p,i){var pm=personMemo(p);h+='<div class="rep-person"><div class="rep-person-name">'+escapeHtml(p)+'</div><textarea class="rep-edit" onchange="saveReportPersonMemo('+i+',\'plan\',this.value)" placeholder="'+escapeAttr(p)+'さんの当月の活動計画…">'+escapeHtml(pm.plan||'')+'</textarea></div>';});
-  h+='<div class="rep-note">担当ごとに記入。変更すると自動保存されます。</div></div>';
-  // 4. 振り返り（担当別）
-  h+='<div class="card"><h2>4. 振り返り（担当別）</h2>';
-  persons.forEach(function(p,i){var pm=personMemo(p);h+='<div class="rep-person"><div class="rep-person-name">'+escapeHtml(p)+'</div><textarea class="rep-edit" onchange="saveReportPersonMemo('+i+',\'review\',this.value)" placeholder="'+escapeAttr(p)+'さんの当月の振り返り…">'+escapeHtml(pm.review||'')+'</textarea></div>';});
-  h+='</div>';
-  // 5. ピックアップ項目（チーム共通）
-  h+='<div class="card"><h2>5. ピックアップ項目</h2><textarea class="rep-edit" onchange="saveReportMemo(\'pickup\',this.value)" placeholder="販売戦略・トピックを箇条書き…">'+escapeHtml(memo.pickup||'')+'</textarea><div class="rep-note">チーム共通。変更で自動保存。</div></div>';
-  // 6. 懸案事項（チーム共通）
-  h+='<div class="card"><h2>6. 懸案事項</h2><textarea class="rep-edit" onchange="saveReportMemo(\'issues\',this.value)" placeholder="継続課題・リスク・要検討事項…">'+escapeHtml(memo.issues||'')+'</textarea></div>';
+  var sec=P?3:5;
+  if(P){
+    var personMemo=function(p){return mmPersonMemos.find(function(x){return x.month===m&&x.assignee===p&&rowProduct(x)===P;})||{};};
+    // 活動計画（担当別）
+    h+='<div class="card"><h2>'+(sec++)+'. 活動計画（担当別）</h2>';
+    persons.forEach(function(p,i){var pm=personMemo(p);h+='<div class="rep-person"><div class="rep-person-name">'+escapeHtml(p)+'</div><textarea class="rep-edit" onchange="saveReportPersonMemo('+i+',\'plan\',this.value)" placeholder="'+escapeAttr(p)+'さんの当月の活動計画…">'+escapeHtml(pm.plan||'')+'</textarea></div>';});
+    h+='<div class="rep-note">担当ごとに記入。変更すると自動保存されます（商材ごとに別々に保存）。</div></div>';
+    // 振り返り（担当別）
+    h+='<div class="card"><h2>'+(sec++)+'. 振り返り（担当別）</h2>';
+    persons.forEach(function(p,i){var pm=personMemo(p);h+='<div class="rep-person"><div class="rep-person-name">'+escapeHtml(p)+'</div><textarea class="rep-edit" onchange="saveReportPersonMemo('+i+',\'review\',this.value)" placeholder="'+escapeAttr(p)+'さんの当月の振り返り…">'+escapeHtml(pm.review||'')+'</textarea></div>';});
+    h+='</div>';
+  }
+  // ピックアップ項目・懸案事項（チーム共通。全体・商材ごとに別々）
+  h+='<div class="card"><h2>'+(sec++)+'. ピックアップ項目</h2><textarea class="rep-edit" onchange="saveReportMemo(\'pickup\',this.value)" placeholder="販売戦略・トピックを箇条書き…">'+escapeHtml(memo.pickup||'')+'</textarea><div class="rep-note">チーム共通。変更で自動保存。</div></div>';
+  h+='<div class="card"><h2>'+(sec++)+'. 懸案事項</h2><textarea class="rep-edit" onchange="saveReportMemo(\'issues\',this.value)" placeholder="継続課題・リスク・要検討事項…">'+escapeHtml(memo.issues||'')+'</textarea></div>';
 
   el.innerHTML=h;
+
+  // ---- 全体：商材別・担当×商材・推移 ----
+  function drawReportAll(){
+    var h='';
+    var byProd=REPORT_PRODUCTS.map(function(x){
+      var list=scopeDeals.filter(function(d){return dealProduct(d)===x.key;});
+      var t=salesTotals(wonIn(list,m));
+      t.target=goalsOf(m,x.key).reduce(function(s,g){return s+(Number(g.targetSales)||0);},0);
+      t.pipeline=pipelineOf(list);t.info=x;return t;
+    });
+    var tot=salesTotals(wonDeals);
+    tot.target=byProd.reduce(function(s,t){return s+t.target;},0);
+    tot.pipeline=pipelineOf(scopeDeals);
+    h+='<div class="card"><h2>1. サマリー（目標 vs 実績）</h2>';
+    h+='<div class="rep-kpis">';
+    h+='<div class="rep-kpi"><div class="lab">実績売上（全商材）</div><div class="big">'+man(tot.sales).toLocaleString()+'<small> / '+tot.target.toLocaleString()+' 万</small></div><div class="bar"><i style="width:'+(tot.target?Math.min(100,Math.round(man(tot.sales)/tot.target*100)):0)+'%"></i></div></div>';
+    h+='<div class="rep-kpi"><div class="lab">粗利（利益額）</div><div class="big">'+man(tot.gross).toLocaleString()+'<small> 万／利益率 '+pct(tot.gross,tot.sales)+'</small></div>'+(tot.unk?'<div style="font-size:.72em;color:#b45309">原価未入力 '+tot.unk+'件</div>':'')+'</div>';
+    h+='<div class="rep-kpi"><div class="lab">商談中（パイプライン）</div><div class="big">'+tot.pipeline+'<small> 件</small></div></div>';
+    h+='<div class="rep-kpi"><div class="lab">今月の活動</div><div class="big">'+monthActs+'<small> 件</small></div></div>';
+    h+='</div>';
+    h+='<div style="overflow-x:auto"><table class="data-table"><thead><tr><th>商材</th><th class="rep-num">目標売上(万)</th><th class="rep-num">実績売上(万)</th><th class="rep-num">達成率</th><th class="rep-num">売上の割合</th><th class="rep-num">受注件数</th><th class="rep-num" style="background:#fff8e6">原価(万)</th><th class="rep-num" style="background:#fff8e6">利益額(万)</th><th class="rep-num" style="background:#fff8e6">利益率</th><th class="rep-num">商談中</th></tr></thead><tbody>';
+    byProd.forEach(function(t){
+      h+='<tr onclick="setReportProduct(\''+escapeAttr(t.info.key)+'\')" style="cursor:pointer" title="この商材のレポートを開く"><td>'+escapeHtml(t.info.label)+'</td><td class="rep-num">'+t.target.toLocaleString()+'</td><td class="rep-num">'+man(t.sales).toLocaleString()+'</td><td class="rep-num">'+rateCell(man(t.sales),t.target)+'</td><td class="rep-num">'+pct(t.sales,tot.sales)+'</td><td class="rep-num">'+t.n+'</td>';
+      h+='<td class="rep-num" style="background:#fffdf3">'+man(t.cost).toLocaleString()+(t.unk?'<div style="font-size:.7em;color:#b45309">未入力'+t.unk+'件</div>':'')+'</td><td class="rep-num" style="background:#fffdf3">'+man(t.gross).toLocaleString()+'</td><td class="rep-num" style="background:#fffdf3">'+pct(t.gross,t.sales)+'</td><td class="rep-num">'+t.pipeline+'</td></tr>';
+    });
+    h+='<tr class="rep-tot"><td>合計</td><td class="rep-num">'+tot.target.toLocaleString()+'</td><td class="rep-num">'+man(tot.sales).toLocaleString()+'</td><td class="rep-num">'+rateCell(man(tot.sales),tot.target)+'</td><td class="rep-num">'+(tot.sales?'100%':'—')+'</td><td class="rep-num">'+tot.n+'</td><td class="rep-num" style="background:#fff8e6">'+man(tot.cost).toLocaleString()+'</td><td class="rep-num" style="background:#fff8e6">'+man(tot.gross).toLocaleString()+'</td><td class="rep-num" style="background:#fff8e6">'+pct(tot.gross,tot.sales)+'</td><td class="rep-num">'+tot.pipeline+'</td></tr>';
+    h+='</tbody></table></div>';
+    h+='<div class="rep-note">※ 行を押すとその商材のレポートを開きます（目標売上は商材ごとの画面で入力。ここは合計）。案件の「商材」が未設定のものは集計されません（案件名にMMを含むものはMobile Moverとして扱います）。</div></div>';
+
+    // 担当×商材
+    h+='<div class="card"><h2>2. 担当別（実績売上・万円）</h2><div style="overflow-x:auto"><table class="data-table"><thead><tr><th>担当</th>';
+    REPORT_PRODUCTS.forEach(function(x){h+='<th class="rep-num">'+escapeHtml(x.label)+'</th>';});
+    h+='<th class="rep-num">合計</th><th class="rep-num">目標売上(万)</th><th class="rep-num">達成率</th></tr></thead><tbody>';
+    var colTot=REPORT_PRODUCTS.map(function(){return 0;});
+    persons.forEach(function(p){
+      var pWon=wonDeals.filter(function(d){return normalizeAssignee(d.assignee)===p;});
+      var sum=0;h+='<tr><td>'+escapeHtml(p)+'</td>';
+      REPORT_PRODUCTS.forEach(function(x,k){var s=pWon.filter(function(d){return dealProduct(d)===x.key;}).reduce(function(a,d){return a+(Number(d.amount)||0);},0);sum+=s;colTot[k]+=s;h+='<td class="rep-num">'+(s?man(s).toLocaleString():'<span style="color:#b8b8b8">0</span>')+'</td>';});
+      var tg=monthGoals.filter(function(g){return normalizeAssignee(g.assignee)===p;}).reduce(function(a,g){return a+(Number(g.targetSales)||0);},0);
+      h+='<td class="rep-num" style="font-weight:700">'+man(sum).toLocaleString()+'</td><td class="rep-num">'+tg.toLocaleString()+'</td><td class="rep-num">'+rateCell(man(sum),tg)+'</td></tr>';
+    });
+    h+='<tr class="rep-tot"><td>チーム合計</td>';
+    colTot.forEach(function(s){h+='<td class="rep-num">'+man(s).toLocaleString()+'</td>';});
+    h+='<td class="rep-num">'+man(tot.sales).toLocaleString()+'</td><td class="rep-num">'+tot.target.toLocaleString()+'</td><td class="rep-num">'+rateCell(man(tot.sales),tot.target)+'</td></tr>';
+    h+='</tbody></table></div></div>';
+
+    // 推移（過去6か月）
+    var trend=monthsWindow(0,5).reverse(),rowsT=[],maxT=0;
+    trend.forEach(function(mo){
+      var won=wonIn(scopeDeals,mo),r={mo:mo,vals:[],sum:0};
+      REPORT_PRODUCTS.forEach(function(x){var s=won.filter(function(d){return dealProduct(d)===x.key;}).reduce(function(a,d){return a+(Number(d.amount)||0);},0);r.vals.push(s);r.sum+=s;});
+      if(r.sum>maxT)maxT=r.sum;rowsT.push(r);
+    });
+    var COLORS=['#1a6b4a','#d97706','#2563eb','#7c3aed','#8a9a8a'];
+    h+='<div class="card"><h2>3. 売上の推移（直近6か月・万円）</h2><div style="display:flex;gap:12px;flex-wrap:wrap;font-size:.78em;color:#5a7a6a;margin-bottom:8px">';
+    REPORT_PRODUCTS.forEach(function(x,k){h+='<span><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:'+COLORS[k%COLORS.length]+';margin-right:4px"></i>'+escapeHtml(x.label)+'</span>';});
+    h+='</div><div style="overflow-x:auto"><table class="data-table"><thead><tr><th>月</th>';
+    REPORT_PRODUCTS.forEach(function(x){h+='<th class="rep-num">'+escapeHtml(x.label)+'</th>';});
+    h+='<th class="rep-num">合計</th><th style="width:34%"></th></tr></thead><tbody>';
+    rowsT.forEach(function(r){
+      h+='<tr'+(r.mo===m?' style="background:#f7fbf9"':'')+'><td>'+r.mo.replace('-','/')+'</td>';
+      r.vals.forEach(function(v){h+='<td class="rep-num">'+man(v).toLocaleString()+'</td>';});
+      h+='<td class="rep-num" style="font-weight:700">'+man(r.sum).toLocaleString()+'</td><td><div style="display:flex;height:12px;border-radius:3px;overflow:hidden;background:#f1f5f3">';
+      r.vals.forEach(function(v,k){if(v&&maxT)h+='<i style="display:block;width:'+(v/maxT*100)+'%;background:'+COLORS[k%COLORS.length]+'" title="'+escapeAttr(REPORT_PRODUCTS[k].label+' '+man(v).toLocaleString()+'万')+'"></i>';});
+      h+='</div></td></tr>';
+    });
+    h+='</tbody></table></div><div class="rep-note">受注以降に進んだ月で集計（金額は案件の金額）。</div></div>';
+    return h;
+  }
+
+  // ---- 商材ごと：目標入力つきの担当別サマリー（MMは台数の列あり） ----
+  function drawReportProduct(){
+    var U=info.units,h='';
+    var rows=[],totTU=0,totFU=0,totAU=0,totTS=0,totAS=0,totC=0,totG=0,totUnk=0,totSy=0,totCy=0;
+    persons.forEach(function(p,i){
+      var g=monthGoals.find(function(x){return x.assignee===p;})||{};
+      var tU=Number(g.targetUnits)||0,tS=Number(g.targetSales)||0,fU=Number(g.forecastUnits)||0;
+      var pWon=wonDeals.filter(function(d){return normalizeAssignee(d.assignee)===p;});
+      var t=salesTotals(pWon);
+      var aS=man(t.sales),aC=man(t.cost),aG=man(t.gross);
+      totTU+=tU;totFU+=fU;totAU+=t.units;totTS+=tS;totAS+=aS;totC+=aC;totG+=aG;totUnk+=t.unk;totSy+=t.sales;totCy+=t.cost;
+      rows.push({p:p,i:i,tU:(g.targetUnits||''),fU:(g.forecastUnits||''),tS:(g.targetSales||''),aU:t.units,aN:t.n,aS:aS,aC:aC,aG:aG,gr:pct(t.gross,t.sales),unk:t.unk});
+    });
+    var totN=wonDeals.length;
+    h+='<div class="card"><h2>1. サマリー（目標 vs 実績）</h2>';
+    h+='<div class="rep-kpis">';
+    if(U)h+='<div class="rep-kpi"><div class="lab">受注台数</div><div class="big">'+totAU+'<small> / '+totTU+' 台</small></div><div class="bar"><i style="width:'+(totTU?Math.min(100,Math.round(totAU/totTU*100)):0)+'%"></i></div></div>';
+    else h+='<div class="rep-kpi"><div class="lab">受注件数</div><div class="big">'+totN+'<small> 件</small></div></div>';
+    h+='<div class="rep-kpi"><div class="lab">実績売上</div><div class="big">'+totAS.toLocaleString()+'<small> / '+totTS.toLocaleString()+' 万</small></div><div class="bar"><i style="width:'+(totTS?Math.min(100,Math.round(totAS/totTS*100)):0)+'%"></i></div></div>';
+    h+='<div class="rep-kpi"><div class="lab">粗利（利益額）</div><div class="big">'+totG.toLocaleString()+'<small> 万／利益率 '+pct(totSy-totCy,totSy)+'</small></div>'+(totUnk?'<div style="font-size:.72em;color:#b45309">原価未入力 '+totUnk+'件</div>':'')+'</div>';
+    h+='<div class="rep-kpi"><div class="lab">商談中（パイプライン）</div><div class="big">'+pipelineOf(scopeDeals)+'<small> 件</small></div></div>';
+    h+='<div class="rep-kpi"><div class="lab">今月の活動</div><div class="big">'+monthActs+'<small> 件</small></div></div>';
+    h+='</div>';
+    h+='<div style="overflow-x:auto"><table class="data-table"><thead><tr><th>担当</th>'+(U?'<th class="rep-num">目標台数</th><th class="rep-num">見込台数</th><th class="rep-num">受注台数</th><th class="rep-num">達成率</th>':'<th class="rep-num">受注件数</th>')+'<th class="rep-num">目標売上(万)</th><th class="rep-num">実績売上(万)</th><th class="rep-num">達成率</th><th class="rep-num" style="background:#fff8e6">原価(万)</th><th class="rep-num" style="background:#fff8e6">利益額(万)</th><th class="rep-num" style="background:#fff8e6">利益率</th></tr></thead><tbody>';
+    rows.forEach(function(r){
+      h+='<tr><td>'+escapeHtml(r.p)+'</td>';
+      if(U){
+        h+='<td class="rep-num"><input class="rep-goal" id="goal-u-'+r.i+'" type="number" min="0" value="'+escapeAttr(r.tU)+'" onchange="saveGoalRow('+r.i+')"></td>';
+        h+='<td class="rep-num"><input class="rep-goal" id="goal-f-'+r.i+'" type="number" min="0" value="'+escapeAttr(r.fU)+'" onchange="saveGoalRow('+r.i+')"></td>';
+        h+='<td class="rep-num">'+r.aU+'</td><td class="rep-num">'+rateCell(r.aU,Number(r.tU)||0)+'</td>';
+      }else{
+        h+='<td class="rep-num">'+r.aN+'</td>';
+      }
+      h+='<td class="rep-num"><input class="rep-goal" id="goal-s-'+r.i+'" type="number" min="0" value="'+escapeAttr(r.tS)+'" onchange="saveGoalRow('+r.i+')"></td>';
+      h+='<td class="rep-num">'+r.aS.toLocaleString()+'</td><td class="rep-num">'+rateCell(r.aS,Number(r.tS)||0)+'</td>';
+      h+='<td class="rep-num" style="background:#fffdf3">'+r.aC.toLocaleString()+(r.unk?'<div style="font-size:.7em;color:#b45309">未入力'+r.unk+'件</div>':'')+'</td><td class="rep-num" style="background:#fffdf3">'+r.aG.toLocaleString()+'</td><td class="rep-num" style="background:#fffdf3">'+r.gr+'</td></tr>';
+    });
+    h+='<tr class="rep-tot"><td>チーム合計</td>'+(U?'<td class="rep-num">'+totTU+'</td><td class="rep-num">'+totFU+'</td><td class="rep-num">'+totAU+'</td><td class="rep-num">'+rateCell(totAU,totTU)+'</td>':'<td class="rep-num">'+totN+'</td>')+'<td class="rep-num">'+totTS.toLocaleString()+'</td><td class="rep-num">'+totAS.toLocaleString()+'</td><td class="rep-num">'+rateCell(totAS,totTS)+'</td><td class="rep-num" style="background:#fff8e6">'+totC.toLocaleString()+'</td><td class="rep-num" style="background:#fff8e6">'+totG.toLocaleString()+'</td><td class="rep-num" style="background:#fff8e6">'+pct(totSy-totCy,totSy)+'</td></tr>';
+    h+='</tbody></table></div>';
+    h+='<div class="rep-note">※ 黄色の入力欄（'+(U?'目標台数／見込台数／':'')+'目標売上）は各担当が月初に入力（変更すると自動保存）。'+(U?'受注台数＝受注案件の明細(単位:台)合計（明細が無い受注案件は1台として計上）。':'受注件数＝当月に受注以降へ進んだ案件の数。')+'実績売上・達成率・合計は自動集計。原価・利益額・利益率＝受注案件の明細（数量×原価）から自動集計。原価は明細行の「原価(社内)」に入力'+(U?'（MM構成ウィザードは価格表から自動で入れます）':'')+'。原価未入力の案件は原価0として計算し件数を注記。</div></div>';
+    return h;
+  }
 }
 
 async function saveGoalRow(i){
-  var p=reportPersons[i];if(p===undefined)return;
+  var p=reportPersons[i];if(p===undefined||!reportProduct)return;
   var u=(document.getElementById('goal-u-'+i)||{}).value||'';
   var s=(document.getElementById('goal-s-'+i)||{}).value||'';
   var f=(document.getElementById('goal-f-'+i)||{}).value||'';
-  try{await saveMMGoal(reportMonth,p,u,s,f);showToast('目標を保存しました');drawReport();}
+  try{await saveMMGoal(reportMonth,p,u,s,f,reportProduct);showToast('目標を保存しました');drawReport();}
   catch(e){showToast('目標の保存に失敗しました');console.error(e);}
 }
 async function saveReportMemo(field,val){
-  try{var patch={};patch[field]=val;await saveMMMemo(reportMonth,patch);showToast('保存しました');}
+  try{var patch={};patch[field]=val;await saveMMMemo(reportMonth,patch,reportMemoKey());showToast('保存しました');}
   catch(e){showToast('保存に失敗しました');console.error(e);}
 }
 async function saveReportPersonMemo(i,field,val){
-  var p=reportPersons[i];if(p===undefined)return;
-  try{var patch={};patch[field]=val;await saveMMPersonMemo(reportMonth,p,patch);showToast('保存しました');}
+  var p=reportPersons[i];if(p===undefined||!reportProduct)return;
+  try{var patch={};patch[field]=val;await saveMMPersonMemo(reportMonth,p,patch,reportProduct);showToast('保存しました');}
   catch(e){showToast('保存に失敗しました');console.error(e);}
 }
 
